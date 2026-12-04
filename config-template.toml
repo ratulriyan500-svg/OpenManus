@@ -1,12 +1,14 @@
 # OpenManus config — Google Gemini (FREE) version
 # ============================================================
-# MODEL CHOICE: the default model below is gemini-2.5-flash-lite —
-# good quality and much less busy than gemini-2.5-flash.
+# MODEL CHOICE: the default model below is gemini-3.8-flash —
+# VERIFIED WORKING with a free Gemini key on 2026-12-04.
+# Note: gemini-2.5-flash, gemini-2.5-flash-lite and gemini-2.0-flash
+# are retired / no longer available to new users (they return 404).
 # To use a different model, just change the model name in the
 # [llm] and [llm.vision] sections (keep both the same). Options:
-#   gemini-2.5-flash-lite  -> default, least busy, good for daily tasks
-#   gemini-2.5-flash       -> stronger, but busier (may hit limits sooner)
-#   gemini-2.0-flash       -> older, stable, verified in upstream example
+#   gemini-3.8-flash       -> default, verified working (a bit slow)
+#   gemini-3.5-flash-lite  -> Google's suggested lite successor, lighter
+#                             (not yet tested inside this app)
 # ============================================================
 # IMPORTANT: Replace YOUR_GEMINI_API_KEY (2 places below) with your own
 # free Gemini API key. Paste it ONLY inside your Codespace.
@@ -15,7 +17,7 @@
 
 # Global LLM configuration
 [llm]
-model = "gemini-2.5-flash-lite"
+model = "gemini-3.8-flash"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key = "YOUR_GEMINI_API_KEY"
 max_tokens = 8192
@@ -23,7 +25,7 @@ temperature = 0.0
 
 # Vision model configuration (used when the agent looks at images / web pages)
 [llm.vision]
-model = "gemini-2.5-flash-lite"
+model = "gemini-3.8-flash"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key = "YOUR_GEMINI_API_KEY"
 max_tokens = 8192

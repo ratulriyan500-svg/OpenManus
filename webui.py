@@ -37,47 +37,80 @@ async def _ensure_agent():
 
 
 def _final_answer(agent, fallback: str, start: int = 0) -> str:
-    """Extract the agent's clean closing answer from the messages of THIS run.
+    """Build the clean reply from THIS run's messages.
 
-    The Terminate tool takes only a status (no message), so the agent's real
-    answer is the thought text of its final step — the assistant message that
-    carries the terminate call. Fall back to the last assistant thought of
-    the run, then to the raw trace.
+    Reality of this codebase: Message.from_tool_calls stores tool_calls as
+    plain dicts, and the lite model often writes no prose thought at all —
+    so fall back through: terminate message -> last assistant thought ->
+    cleaned last tool observation -> trace with step headers stripped.
     """
+    import ast
+
     try:
         messages = list(agent.memory.messages)[start:]
     except Exception:
-        return fallback
+        messages = []
 
-    def _content(msg):
+    def role_of(msg):
+        r = getattr(msg, "role", "")
+        return str(getattr(r, "value", r) or "")
+
+    def content_of(msg):
         return (getattr(msg, "content", None) or "").strip()
 
-    def _calls(msg):
+    def calls_of(msg):
         out = []
         for call in getattr(msg, "tool_calls", None) or []:
-            fn = getattr(call, "function", None)
-            if fn is not None:
-                out.append(fn)
+            if isinstance(call, dict):
+                fn = call.get("function") or {}
+                out.append((fn.get("name", ""), fn.get("arguments") or ""))
+            else:
+                fn = getattr(call, "function", None)
+                if fn is not None:
+                    out.append((getattr(fn, "name", ""), getattr(fn, "arguments", "") or ""))
         return out
 
-    # 1) the assistant message that called terminate in this run
+    def clean_observation(text: str) -> str:
+        t = (text or "").strip()
+        for candidate in (t,):
+            try:
+                data = ast.literal_eval(candidate)
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                for key in ("observation", "result", "output", "content"):
+                    if data.get(key):
+                        return str(data[key]).strip()
+                return t
+        return t
+
+    # 1) terminate call: its message arg, else the thought on the same message
     for msg in reversed(messages):
-        for fn in _calls(msg):
-            if getattr(fn, "name", "") == "terminate":
+        for name, args in calls_of(msg):
+            if name == "terminate":
                 try:
-                    args = json.loads(fn.arguments or "{}")
+                    parsed = json.loads(args or "{}")
                 except Exception:
-                    args = {}
-                text = (args.get("message") or "").strip()
+                    parsed = {}
+                text = (parsed.get("message") or "").strip()
                 if text:
                     return text
-                if _content(msg):
-                    return _content(msg)
+                if content_of(msg):
+                    return content_of(msg)
     # 2) last assistant thought of this run
     for msg in reversed(messages):
-        if getattr(msg, "role", "") == "assistant" and _content(msg):
-            return _content(msg)
-    return fallback
+        if role_of(msg) == "assistant" and content_of(msg):
+            return content_of(msg)
+    # 3) last meaningful tool observation (skip the terminate boilerplate)
+    for msg in reversed(messages):
+        if role_of(msg) == "tool":
+            text = clean_observation(content_of(msg))
+            if text and "interaction has been completed" not in text:
+                return text
+    # 4) trace without the "Step N:" scaffolding
+    lines = [ln for ln in fallback.splitlines() if not ln.strip().startswith("Step ")]
+    cleaned = "\n".join(lines).strip()
+    return cleaned or fallback
 
 
 async def _run_task(message: str) -> str:
@@ -87,7 +120,13 @@ async def _run_task(message: str) -> str:
             start = len(agent.memory.messages)
         except Exception:
             start = 0
-        result = await agent.run(message)
+        wrapped = (
+            message
+            + "\n\n(Important: when you finish, write your final answer as a"
+            " short, clean summary in plain language in your last step —"
+            " that text is what the user will see.)"
+        )
+        result = await agent.run(wrapped)
     if result is None:
         return "Task finished. (The agent ended without a written summary.)"
     text = str(result).strip()

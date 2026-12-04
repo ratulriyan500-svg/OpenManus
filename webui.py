@@ -162,9 +162,16 @@ async def _run_task(message: str) -> str:
             start = 0
         wrapped = (
             message
-            + "\n\n(Important: when you finish, write your final answer as a"
-            " short, clean summary in plain language in your last step —"
-            " that text is what the user will see.)"
+            + "\n\n(Reply rules — follow these exactly: "
+            "1) Write your final summary in the same language as my message: "
+            "Bengali script -> Bengali; Banglish (Bengali written in Latin "
+            "letters) -> Bengali in Bengali script; English -> English. "
+            "2) Your name is OpenManus — if you introduce yourself, use your "
+            "name. "
+            "3) My timezone is Asia/Dhaka (UTC+6) — use it for dates and "
+            "times. "
+            "4) End with a short, clean summary in plain language — that "
+            "summary is what I will see.)"
         )
         result = await agent.run(wrapped)
         try:

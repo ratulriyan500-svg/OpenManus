@@ -36,17 +36,34 @@ async def _ensure_agent():
     return _agent
 
 
-def _final_answer(agent, fallback: str) -> str:
-    """Prefer the agent's own closing summary (the terminate call's message)
-    over the raw step trace that agent.run() returns."""
+def _final_answer(agent, fallback: str, start: int = 0) -> str:
+    """Extract the agent's clean closing answer from the messages of THIS run.
+
+    The Terminate tool takes only a status (no message), so the agent's real
+    answer is the thought text of its final step — the assistant message that
+    carries the terminate call. Fall back to the last assistant thought of
+    the run, then to the raw trace.
+    """
     try:
-        messages = agent.memory.messages
+        messages = list(agent.memory.messages)[start:]
     except Exception:
         return fallback
-    for msg in reversed(messages):
+
+    def _content(msg):
+        return (getattr(msg, "content", None) or "").strip()
+
+    def _calls(msg):
+        out = []
         for call in getattr(msg, "tool_calls", None) or []:
             fn = getattr(call, "function", None)
-            if fn is not None and getattr(fn, "name", "") == "terminate":
+            if fn is not None:
+                out.append(fn)
+        return out
+
+    # 1) the assistant message that called terminate in this run
+    for msg in reversed(messages):
+        for fn in _calls(msg):
+            if getattr(fn, "name", "") == "terminate":
                 try:
                     args = json.loads(fn.arguments or "{}")
                 except Exception:
@@ -54,19 +71,29 @@ def _final_answer(agent, fallback: str) -> str:
                 text = (args.get("message") or "").strip()
                 if text:
                     return text
+                if _content(msg):
+                    return _content(msg)
+    # 2) last assistant thought of this run
+    for msg in reversed(messages):
+        if getattr(msg, "role", "") == "assistant" and _content(msg):
+            return _content(msg)
     return fallback
 
 
 async def _run_task(message: str) -> str:
     async with _agent_lock:
         agent = await _ensure_agent()
+        try:
+            start = len(agent.memory.messages)
+        except Exception:
+            start = 0
         result = await agent.run(message)
     if result is None:
         return "Task finished. (The agent ended without a written summary.)"
     text = str(result).strip()
     if not text:
         return "Task finished. (The agent ended without a written summary.)"
-    return _final_answer(agent, text)
+    return _final_answer(agent, text, start)
 
 
 async def _reset_agent():

@@ -72,7 +72,17 @@ def _final_answer(agent, fallback: str, start: int = 0) -> str:
 
     def clean_observation(text: str) -> str:
         t = (text or "").strip()
-        for candidate in (t,):
+        # drop a leading "Observed output of cmd `x` executed:" header line
+        lines = t.splitlines()
+        if lines and lines[0].startswith("Observed output of cmd"):
+            lines = lines[1:]
+            t = "\n".join(lines).strip()
+        # find a dict-looking chunk and pull the observation out of it
+        candidates = [t]
+        i, j = t.find("{"), t.rfind("}")
+        if 0 <= i < j:
+            candidates.append(t[i : j + 1])
+        for candidate in candidates:
             try:
                 data = ast.literal_eval(candidate)
             except Exception:
@@ -81,7 +91,6 @@ def _final_answer(agent, fallback: str, start: int = 0) -> str:
                 for key in ("observation", "result", "output", "content"):
                     if data.get(key):
                         return str(data[key]).strip()
-                return t
         return t
 
     # 1) terminate call: its message arg, else the thought on the same message
@@ -107,9 +116,19 @@ def _final_answer(agent, fallback: str, start: int = 0) -> str:
             text = clean_observation(content_of(msg))
             if text and "interaction has been completed" not in text:
                 return text
-    # 4) trace without the "Step N:" scaffolding
-    lines = [ln for ln in fallback.splitlines() if not ln.strip().startswith("Step ")]
-    cleaned = "\n".join(lines).strip()
+    # 4) trace: strip step scaffolding, then clean what remains
+    lines = []
+    for ln in fallback.splitlines():
+        s = ln.strip()
+        if s.startswith("Step ") and ": " in s:
+            s = s.split(": ", 1)[1]
+        if s.startswith("Observed output of cmd"):
+            continue
+        if "interaction has been completed" in s:
+            continue
+        if s:
+            lines.append(s)
+    cleaned = clean_observation("\n".join(lines).strip())
     return cleaned or fallback
 
 
@@ -127,6 +146,15 @@ async def _run_task(message: str) -> str:
             " that text is what the user will see.)"
         )
         result = await agent.run(wrapped)
+        try:
+            total = len(agent.memory.messages)
+            roles = [
+                str(getattr(getattr(m, "role", ""), "value", getattr(m, "role", "")))
+                for m in list(agent.memory.messages)[start:]
+            ]
+            print(f"[webui] run done: memory {start}->{total}, new roles={roles}", flush=True)
+        except Exception as exc:
+            print(f"[webui] memory inspect failed: {exc!r}", flush=True)
     if result is None:
         return "Task finished. (The agent ended without a written summary.)"
     text = str(result).strip()

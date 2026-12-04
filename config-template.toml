@@ -1,12 +1,14 @@
 # OpenManus config — Google Gemini (FREE) version
 # ============================================================
-# MODEL CHOICE: the default model below is gemini-3.8-flash —
-# VERIFIED WORKING with a free Gemini key on 2026-12-04.
+# MODEL CHOICE: the default model below is gemini-3.5-flash —
+# VERIFIED WORKING with a free Gemini key on 2026-12-04, and
+# clearly faster inside the app than gemini-3.8-flash.
 # Note: gemini-2.5-flash, gemini-2.5-flash-lite and gemini-2.0-flash
 # are retired / no longer available to new users (they return 404).
 # To use a different model, just change the model name in the
 # [llm] and [llm.vision] sections (keep both the same). Options:
-#   gemini-3.8-flash       -> default, verified working (a bit slow)
+#   gemini-3.5-flash       -> default, verified working, fast
+#   gemini-3.8-flash       -> verified working, but slower (backup)
 #   gemini-3.5-flash-lite  -> Google's suggested lite successor, lighter
 #                             (not yet tested inside this app)
 # ============================================================
@@ -17,7 +19,7 @@
 
 # Global LLM configuration
 [llm]
-model = "gemini-3.8-flash"
+model = "gemini-3.5-flash"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key = "YOUR_GEMINI_API_KEY"
 max_tokens = 8192
@@ -25,7 +27,7 @@ temperature = 0.0
 
 # Vision model configuration (used when the agent looks at images / web pages)
 [llm.vision]
-model = "gemini-3.8-flash"
+model = "gemini-3.5-flash"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key = "YOUR_GEMINI_API_KEY"
 max_tokens = 8192

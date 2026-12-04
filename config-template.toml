@@ -41,3 +41,9 @@ server_reference = "app.mcp.server"
 # Runflow configuration
 [runflow]
 use_data_analysis_agent = false
+
+# Daytona sandbox configuration — REQUIRED by the app at startup
+# (it validates this section even when the sandbox is not used).
+# Leave the key empty; the main agent works without a Daytona account.
+[daytona]
+daytona_api_key = ""

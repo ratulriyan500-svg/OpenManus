@@ -526,9 +526,15 @@ PAGE = r"""<!DOCTYPE html>
     <div class="grid" id="mgrid"></div>
     <div class="custombox">
       <h3>+ Use a custom model</h3>
-      <p>Any other Gemini model name works too — type it exactly as Google names it.</p>
+      <p>Any other model from these providers works too — pick the provider, type the model name exactly, and add its key only if you have not saved it yet.</p>
       <div class="cform">
-        <input id="cmName" placeholder="Model name — e.g. gemini-3.5-flash">
+        <select id="cmProvider">
+          <option value="gemini">Google Gemini</option>
+          <option value="groq">Groq</option>
+          <option value="openrouter">OpenRouter</option>
+        </select>
+        <input id="cmName" placeholder="Model name — e.g. openai/gpt-oss-120b">
+        <input id="cmKey" type="password" placeholder="API key (only if not saved yet)">
         <button class="cbtn" id="cmUse">USE THIS MODEL</button>
       </div>
     </div>
@@ -746,22 +752,36 @@ tabChat.addEventListener('click', () => showView('chat'));
 tabHub.addEventListener('click', () => showView('hub'));
 tabModel.addEventListener('click', () => showView('model'));
 
-async function selectModel(id){
-  const r = await fetch('/api/models/select', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: id})});
+async function selectModel(body){
+  const r = await fetch('/api/models/select', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   const d = await r.json();
   if (!r.ok){ toast(d.error || 'Could not switch the model.'); return; }
   toast('Model switched — the agent is restarting. Back in a few seconds…');
   setTimeout(() => location.reload(), 5000);
 }
 
-function modelCard(m, active){
+function modelCard(m){
   const card = document.createElement('div'); card.className = 'card';
   card.innerHTML = '<div class="tile">AI</div><h3>' + m.name + '</h3><p>' + (m.blurb || '') + '</p>' +
-    '<span class="st' + (active ? ' on' : '') + '">' + (active ? 'ACTIVE NOW' : 'READY') + '</span>';
-  if (!active){
-    const btn = document.createElement('button'); btn.className = 'cbtn'; btn.textContent = 'USE THIS MODEL';
-    btn.addEventListener('click', () => selectModel(m.id));
-    card.appendChild(btn);
+    '<span class="st' + (m.active ? ' on' : '') + '">' + (m.active ? 'ACTIVE NOW' : m.provider.toUpperCase()) + '</span>';
+  if (m.active) return card;
+  const form = document.createElement('div'); form.className = 'kform';
+  const inp = document.createElement('input');
+  inp.type = 'password'; inp.placeholder = m.provider + ' API key — stays in this Codespace only';
+  form.appendChild(inp); card.appendChild(form);
+  const btn = document.createElement('button'); btn.className = 'cbtn';
+  btn.textContent = (m.needs_key && !m.has_key) ? 'SAVE KEY & USE' : 'USE THIS MODEL';
+  btn.addEventListener('click', () => {
+    if (m.needs_key && !m.has_key && !form.classList.contains('open')){
+      form.classList.add('open'); inp.focus(); return;
+    }
+    selectModel({id: m.id, key: inp.value.trim()});
+  });
+  card.appendChild(btn);
+  if (m.needs_key && m.has_key){
+    const upd = document.createElement('button'); upd.className = 'cbtn off'; upd.textContent = 'UPDATE KEY';
+    upd.addEventListener('click', () => { form.classList.add('open'); btn.textContent = 'SAVE KEY & USE'; inp.focus(); });
+    card.appendChild(upd);
   }
   return card;
 }
@@ -771,9 +791,10 @@ async function loadModels(){
   try{
     const r = await fetch('/api/models'); const d = await r.json();
     document.getElementById('modelHint').textContent = (d.current || '').toUpperCase() + ' · FREE TIER · KEEP THIS TAB PRIVATE';
-    d.models.forEach(m => g.appendChild(modelCard(m, m.id === d.current)));
-    if (d.current && !d.models.some(m => m.id === d.current)){
-      g.appendChild(modelCard({id: d.current, name: d.current, blurb: 'Your custom model'}, true));
+    d.profiles.forEach(m => g.appendChild(modelCard(m)));
+    const known = d.profiles.some(m => m.active);
+    if (d.current && !known){
+      g.appendChild(modelCard({name: d.current, provider: 'Custom', blurb: 'Your custom model', active: true, needs_key: false, has_key: true}));
     }
   }catch(e){
     g.innerHTML = '<p style="color:rgba(254,255,250,.6);font-weight:600">Could not load models — is the server running?</p>';
@@ -781,9 +802,10 @@ async function loadModels(){
 }
 
 document.getElementById('cmUse').addEventListener('click', () => {
-  const id = document.getElementById('cmName').value.trim();
-  if (!id){ toast('Type a model name first.'); return; }
-  selectModel(id);
+  const model = document.getElementById('cmName').value.trim();
+  if (!model){ toast('Type a model name first.'); return; }
+  selectModel({id: 'custom', key: document.getElementById('cmKey').value.trim(),
+    custom: {provider: document.getElementById('cmProvider').value, model: model}});
 });
 
 fetch('/api/models').then(r => r.json()).then(d => {
@@ -1019,40 +1041,153 @@ def _connectors_payload():
 
 
 # ---------------------------------------------------------------- model picker
-# Ordered the owner's way: good + free + less busy first. Only models
-# verified working with his Gemini key are listed; anything else can be
-# typed into the custom box on the MODEL tab.
-MODELS = [
-    {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite",
+# Provider profiles: the owner switches the agent's brain himself from the
+# MODEL tab. Ordered his way: good + free + less busy first. Three free
+# providers (no card anywhere): Google Gemini (his setup key), Groq and
+# OpenRouter (keys he pastes into the cards; they live ONLY in
+# provider-keys.json inside this Codespace and in config.toml).
+KEYS_PATH = os.path.join(BASE_DIR, "provider-keys.json")
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
+VISION_MODEL = "gemini-3.5-flash-lite"  # vision always stays on Gemini
+
+PROFILES = [
+    {"id": "gemini-lite", "provider": "Google Gemini", "key": "gemini",
+     "name": "Gemini 3.5 Flash-Lite", "model": "gemini-3.5-flash-lite",
+     "base_url": GEMINI_BASE,
      "blurb": "Fastest replies · its own free quota · best for everyday work"},
-    {"id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash",
+    {"id": "gemini-flash", "provider": "Google Gemini", "key": "gemini",
+     "name": "Gemini 3.5 Flash", "model": "gemini-3.5-flash",
+     "base_url": GEMINI_BASE,
      "blurb": "Best balance of quality and speed · the owner's pick"},
-    {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash",
+    {"id": "gemini-38", "provider": "Google Gemini", "key": "gemini",
+     "name": "Gemini 3.8 Flash", "model": "gemini-3.8-flash",
+     "base_url": GEMINI_BASE,
      "blurb": "Strong backup · slower — use it when the others are busy or out of quota"},
+    {"id": "groq-oss", "provider": "Groq", "key": "groq",
+     "name": "Groq · GPT-OSS 120B", "model": "openai/gpt-oss-120b",
+     "base_url": "https://api.groq.com/openai/v1",
+     "blurb": "Very strong + extremely fast · free · 1,000 requests a day · no card"},
+    {"id": "groq-llama", "provider": "Groq", "key": "groq",
+     "name": "Groq · Llama 3.3 70B", "model": "llama-3.3-70b-versatile",
+     "base_url": "https://api.groq.com/openai/v1",
+     "blurb": "Fast all-rounder · free · 1,000 requests a day · no card"},
+    {"id": "or-deepseek", "provider": "OpenRouter", "key": "openrouter",
+     "name": "OpenRouter · DeepSeek V3", "model": "deepseek/deepseek-chat-v3-0324:free",
+     "base_url": "https://openrouter.ai/api/v1",
+     "blurb": "Strong reasoning and tool use · free tier · no card"},
+    {"id": "or-llama", "provider": "OpenRouter", "key": "openrouter",
+     "name": "OpenRouter · Llama 3.3 70B", "model": "meta-llama/llama-3.3-70b-instruct:free",
+     "base_url": "https://openrouter.ai/api/v1",
+     "blurb": "Reliable all-rounder · free tier · no card"},
 ]
+PROFILE_BY_ID = {p["id"]: p for p in PROFILES}
+PROVIDER_NAMES = {"gemini": "Google Gemini", "groq": "Groq",
+                  "openrouter": "OpenRouter"}
+PROVIDER_BASE = {"gemini": GEMINI_BASE,
+                 "groq": "https://api.groq.com/openai/v1",
+                 "openrouter": "https://openrouter.ai/api/v1"}
 
 
-def _current_model():
-    m = re.search(r'(?m)^model\s*=\s*"([^"]+)"', _read_config_text())
+def _load_keys():
+    try:
+        with open(KEYS_PATH, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _save_keys(data):
+    with open(KEYS_PATH, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    try:
+        os.chmod(KEYS_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def _section_span(text, header):
+    m = re.search(r"(?m)^\[" + re.escape(header) + r"\][ \t]*$", text)
+    if not m:
+        return None
+    start = m.end()
+    nxt = re.search(r"(?m)^\[", text[start:])
+    return (start, start + nxt.start()) if nxt else (start, len(text))
+
+
+def _get_in_section(text, header, key):
+    span = _section_span(text, header)
+    if not span:
+        return ""
+    m = re.search(r'(?m)^' + key + r'\s*=\s*"([^"]*)"', text[span[0]:span[1]])
     return m.group(1) if m else ""
 
 
-def _set_model(mid):
-    # strict charset: this string lands inside config.toml
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,79}", mid or ""):
-        return False
+def _set_in_section(text, header, key, value):
+    span = _section_span(text, header)
+    if not span:
+        return text, 0
+    s, e = span
+    body = text[s:e]
+    new_body, n = re.subn(r"(?m)^" + key + r'\s*=\s*"[^"]*"',
+                          key + ' = "' + value + '"', body)
+    if n == 0:
+        new_body = "\n" + key + ' = "' + value + '"' + body
+        n = 1
+    return text[:s] + new_body + text[e:], n
+
+
+def _get_key(slot):
+    keys = _load_keys()
+    if keys.get(slot):
+        return keys[slot]
+    if slot == "gemini":
+        # seed from the live config — the key he pasted at setup time
+        text = _read_config_text()
+        if _get_in_section(text, "llm", "base_url") == GEMINI_BASE:
+            k = _get_in_section(text, "llm", "api_key")
+            if k and k != "YOUR_GEMINI_API_KEY":
+                keys["gemini"] = k
+                _save_keys(keys)
+                return k
+    return ""
+
+
+def _apply_profile(profile, key_value):
+    # capture (and if needed, seed) the Gemini key BEFORE overwriting [llm],
+    # or switching away from Gemini would lose it
+    gem = _get_key("gemini")
     text = _read_config_text()
-    # [llm] and [llm.vision] both carry a model line — keep them the same
-    new, n = re.subn(r'(?m)^model\s*=\s*"[^"]*"', 'model = "' + mid + '"', text)
-    if not n:
-        return False
+    for k, v in (("model", profile["model"]),
+                 ("base_url", profile["base_url"]),
+                 ("api_key", key_value)):
+        text, _ = _set_in_section(text, "llm", k, v)
+    if gem:  # vision stays on Gemini whatever the main brain is
+        for k, v in (("model", VISION_MODEL),
+                     ("base_url", GEMINI_BASE),
+                     ("api_key", gem)):
+            text, _ = _set_in_section(text, "llm.vision", k, v)
     with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
-        fh.write(new)
+        fh.write(text)
     return True
 
 
 def _models_payload():
-    return {"current": _current_model(), "models": MODELS}
+    text = _read_config_text()
+    cur_model = _get_in_section(text, "llm", "model")
+    cur_base = _get_in_section(text, "llm", "base_url")
+    profiles = []
+    for p in PROFILES:
+        profiles.append({
+            "id": p["id"], "name": p["name"], "provider": p["provider"],
+            "blurb": p["blurb"],
+            "active": p["model"] == cur_model and p["base_url"] == cur_base,
+            "needs_key": p["key"] != "gemini",
+            "has_key": bool(_get_key(p["key"])),
+        })
+    return {"current": cur_model, "profiles": profiles,
+            "providers": [{"slot": s, "name": n,
+                           "has_key": bool(_get_key(s))}
+                          for s, n in PROVIDER_NAMES.items()]}
 
 
 # ---------------------------------------------------------------- http server
@@ -1196,12 +1331,38 @@ class Handler(BaseHTTPRequestHandler):
             _schedule_restart()
             self._send(200, json.dumps({"ok": True, "restarting": True}))
         elif self.path == "/api/models/select":
-            mid = (payload.get("id") or "").strip()
-            if not _set_model(mid):
-                self._send(400, json.dumps({"error": "That model name does not look valid."}))
+            pid = (payload.get("id") or "").strip()
+            key_in = (payload.get("key") or "").strip()
+            if pid == "custom":
+                custom = payload.get("custom") or {}
+                slot = (custom.get("provider") or "").strip()
+                model = (custom.get("model") or "").strip()
+                if slot not in PROVIDER_BASE or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._/:+-]{2,119}", model):
+                    self._send(400, json.dumps(
+                        {"error": "Pick a provider and type a valid model name."}))
+                    return
+                profile = {"model": model, "base_url": PROVIDER_BASE[slot],
+                           "key": slot}
+            elif pid in PROFILE_BY_ID:
+                profile = PROFILE_BY_ID[pid]
+            else:
+                self._send(404, json.dumps({"error": "Unknown model."}))
                 return
+            if key_in:
+                keys = _load_keys()
+                keys[profile["key"]] = key_in
+                _save_keys(keys)
+            kv = _get_key(profile["key"])
+            if not kv:
+                self._send(400, json.dumps(
+                    {"error": "Add the " + PROVIDER_NAMES[profile["key"]]
+                     + " API key first — it stays inside this Codespace only."}))
+                return
+            _apply_profile(profile, kv)
             _schedule_restart()
-            self._send(200, json.dumps({"ok": True, "restarting": True, "model": mid}))
+            self._send(200, json.dumps(
+                {"ok": True, "restarting": True, "model": profile["model"]}))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 

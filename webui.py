@@ -16,6 +16,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "7860"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ICONS_DIR = os.path.join(BASE_DIR, "icons")
 
 # ---------------------------------------------------------------- agent bridge
 _loop = asyncio.new_event_loop()
@@ -76,6 +78,14 @@ PAGE = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>OpenManus — Agent Chat</title>
+<meta name="theme-color" content="#092742">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="OpenManus">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@500;600;700;800&family=Hind+Siliguri:wght@500;600;700&display=swap" rel="stylesheet">
@@ -112,9 +122,9 @@ PAGE = r"""<!DOCTYPE html>
   header{display:flex;align-items:center;gap:12px;padding:14px 18px 12px;
     background:linear-gradient(180deg, rgba(5,26,46,.85), rgba(5,26,46,.55));
     backdrop-filter:blur(14px);border-bottom:1px solid var(--glass-line)}
-  .logo{width:42px;height:42px;border-radius:13px;background:var(--pear);display:grid;place-items:center;
+  .logo{width:42px;height:42px;border-radius:13px;background:var(--white);display:grid;place-items:center;overflow:hidden;
     box-shadow:0 0 22px rgba(210,255,58,.45);flex:0 0 auto}
-  .logo svg{width:24px;height:24px}
+  .logo img{width:100%;height:100%;object-fit:cover;display:block}
   .brand{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:20px;letter-spacing:.14em;line-height:1}
   .brand small{display:block;font-family:'Inter',sans-serif;font-weight:600;font-size:10.5px;letter-spacing:.32em;color:rgba(254,255,250,.62);margin-top:5px}
   .spacer{flex:1}
@@ -175,7 +185,7 @@ PAGE = r"""<!DOCTYPE html>
 <div class="bg"></div><div class="glow"></div><div class="glow g2"></div>
 <div class="app">
   <header>
-    <div class="logo"><svg viewBox="0 0 24 24" fill="none"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4L12 2z" fill="#0A2438"/></svg></div>
+    <div class="logo"><img src="/icons/icon-192.png" alt="OpenManus"></div>
     <div class="brand">OPENMANUS<small>AI AGENT · CODESPACES</small></div>
     <div class="spacer"></div>
     <div class="pill"><span class="dot" id="dot"></span><span id="status">STARTING</span></div>
@@ -310,6 +320,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE, "text/html; charset=utf-8")
+        elif self.path == "/manifest.webmanifest":
+            try:
+                with open(os.path.join(BASE_DIR, "manifest.webmanifest"), "rb") as fh:
+                    self._send(200, fh.read(), "application/manifest+json")
+            except OSError:
+                self._send(404, json.dumps({"error": "no manifest"}))
+        elif self.path.startswith("/icons/"):
+            name = os.path.basename(self.path)
+            fpath = os.path.join(ICONS_DIR, name)
+            if name.endswith(".png") and os.path.isfile(fpath):
+                with open(fpath, "rb") as fh:
+                    self._send(200, fh.read(), "image/png")
+            else:
+                self._send(404, json.dumps({"error": "no icon"}))
         elif self.path == "/status":
             self._send(200, json.dumps({"ok": True, "agent_ready": agent_ready(), "busy": _run_lock.locked()}))
         elif self.path == "/health":

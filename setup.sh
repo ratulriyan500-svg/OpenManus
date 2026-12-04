@@ -43,6 +43,11 @@ echo "    Wrote ~/.config/uv/uv.toml (Tsinghua PyPI mirror)."
 sudo apt-get install -y libdbus-1-3 libatomic1 || true
 # Warm the uv cache so the first app start does not stall on downloads.
 uvx browser-use --version || true
+# App icons for the chat page (installable PWA) — generated from the
+# official logo in assets/logo.jpg; only rebuilds when missing.
+if [ ! -f icons/icon-512.png ]; then
+  python3 make_icons.py || true
+fi
 
 echo ""
 echo "Done! Next steps:"

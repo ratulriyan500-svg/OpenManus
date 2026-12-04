@@ -12,6 +12,8 @@ reused; one task runs at a time, exactly like the terminal version.
 import asyncio
 import json
 import os
+import re
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -296,6 +298,44 @@ PAGE = r"""<!DOCTYPE html>
   #send:active{transform:scale(.92)}
   #send:disabled{opacity:.45;box-shadow:none}
   .hint{text-align:center;margin-top:9px;font-size:10.5px;font-weight:600;letter-spacing:.18em;color:rgba(254,255,250,.4)}
+  /* tabs + connector hub */
+  .tabs{display:flex;gap:8px;padding:2px 18px 10px}
+  .tabbtn{flex:1;padding:9px 0;border-radius:999px;border:1px solid rgba(254,255,250,.18);
+    background:rgba(254,255,250,.05);color:rgba(254,255,250,.65);font:700 12px 'Space Grotesk',sans-serif;
+    letter-spacing:.14em;cursor:pointer}
+  .tabbtn.on{background:var(--pear);color:var(--navy);border-color:var(--pear);box-shadow:0 4px 18px rgba(210,255,58,.35)}
+  #hub{flex:1;overflow-y:auto;padding:6px 18px 30px}
+  #hub[hidden]{display:none}
+  .hubhead h2{font:800 24px 'Space Grotesk',sans-serif;color:var(--white);margin:6px 0 4px}
+  .hubhead h2 em{font-style:normal;color:var(--pear)}
+  .hubhead p{color:rgba(254,255,250,.55);font-size:13px;font-weight:500;margin:0 0 16px;line-height:1.5}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .card{background:rgba(254,255,250,.05);border:1px solid rgba(254,255,250,.12);border-radius:18px;padding:14px}
+  .tile{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,rgba(210,255,58,.25),rgba(210,255,58,.06));
+    border:1px solid rgba(210,255,58,.35);color:var(--pear);display:flex;align-items:center;justify-content:center;
+    font:800 14px 'Space Grotesk',sans-serif;margin-bottom:10px}
+  .card h3{margin:0 0 3px;font:700 15px 'Space Grotesk',sans-serif;color:var(--white)}
+  .card p{margin:0 0 12px;font-size:12px;line-height:1.45;color:rgba(254,255,250,.55);font-weight:500;min-height:34px}
+  .st{font:700 9.5px 'Space Grotesk',sans-serif;letter-spacing:.12em;padding:4px 8px;border-radius:999px;
+    background:rgba(254,255,250,.08);color:rgba(254,255,250,.55)}
+  .st.on{background:rgba(210,255,58,.18);color:var(--pear)}
+  .cbtn{margin-top:10px;width:100%;padding:9px 0;border-radius:12px;border:none;cursor:pointer;
+    font:800 12.5px 'Space Grotesk',sans-serif;letter-spacing:.06em;background:var(--pear);color:var(--navy)}
+  .cbtn.off{background:rgba(254,255,250,.1);color:rgba(254,255,250,.8);border:1px solid rgba(254,255,250,.2)}
+  .cbtn:disabled{opacity:.4}
+  .kform{margin-top:10px;display:none}
+  .kform.open{display:block}
+  .kform input,.cform input,.cform select,.cform textarea{width:100%;box-sizing:border-box;margin:0 0 8px;
+    background:rgba(9,39,66,.6);border:1px solid rgba(254,255,250,.2);border-radius:10px;color:var(--white);
+    padding:9px 10px;font:600 12.5px 'Inter',sans-serif}
+  .custombox{margin-top:18px;background:rgba(254,255,250,.04);border:1px dashed rgba(210,255,58,.35);
+    border-radius:18px;padding:16px}
+  .custombox h3{margin:0 0 4px;font:800 16px 'Space Grotesk',sans-serif;color:var(--white)}
+  .custombox p{margin:0 0 12px;font-size:12px;color:rgba(254,255,250,.55);font-weight:500;line-height:1.5}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;
+    background:var(--pear);color:var(--navy);font:800 13px 'Space Grotesk',sans-serif;padding:11px 18px;border-radius:999px;
+    transition:.3s;z-index:50;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 </style>
 </head>
 <body>
@@ -311,6 +351,11 @@ PAGE = r"""<!DOCTYPE html>
     </button>
   </header>
 
+  <div class="tabs">
+    <button class="tabbtn on" id="tabChat">CHAT</button>
+    <button class="tabbtn" id="tabHub">CONNECTORS</button>
+  </div>
+
   <main id="chat">
     <div class="hero" id="hero">
       <h1>What should<br>we <em>get done?</em></h1>
@@ -322,6 +367,27 @@ PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
   </main>
+
+  <section id="hub" hidden>
+    <div class="hubhead">
+      <h2>Connector <em>Hub</em></h2>
+      <p>Turn a tool on and the agent restarts itself with it — a few seconds, then go back to Chat and just ask. Keys you enter stay inside this Codespace only.</p>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="custombox">
+      <h3>+ Add custom connector</h3>
+      <p>Any MCP server works. Stdio: a command like <b>uvx</b> or <b>npx</b> plus its package args. SSE: the server's URL. Keys go in Env, one per line, like API_KEY=abc123.</p>
+      <div class="cform">
+        <input id="cuName" placeholder="Name (e.g. Weather)">
+        <select id="cuType"><option value="stdio">Stdio (command)</option><option value="sse">SSE (URL)</option></select>
+        <input id="cuCommand" placeholder="Command — uvx / npx">
+        <input id="cuArgs" placeholder="Args — e.g. -y some-mcp-package">
+        <input id="cuUrl" placeholder="URL (SSE only)">
+        <textarea id="cuEnv" rows="2" placeholder="Env keys, one per line: KEY=value"></textarea>
+        <button class="cbtn" id="cuAdd">ADD &amp; CONNECT</button>
+      </div>
+    </div>
+  </section>
 
   <div class="composer">
     <div class="box">
@@ -414,10 +480,254 @@ async function send(){
   busy = false; sendBtn.disabled = false;
   setStatus('ready', 'READY'); save(); scrollDown();
 }
+
+// ---- views + connector hub ----
+const hubEl = document.getElementById('hub');
+const composerEl = document.querySelector('.composer');
+const tabChat = document.getElementById('tabChat');
+const tabHub = document.getElementById('tabHub');
+const grid = document.getElementById('grid');
+const toastEl = document.createElement('div'); toastEl.className = 'toast'; document.body.appendChild(toastEl);
+function toast(msg){ toastEl.textContent = msg; toastEl.classList.add('show'); setTimeout(() => toastEl.classList.remove('show'), 3400); }
+function showView(v){
+  const hub = v === 'hub';
+  hubEl.hidden = !hub;
+  chat.style.display = hub ? 'none' : '';
+  composerEl.style.display = hub ? 'none' : '';
+  tabChat.classList.toggle('on', !hub);
+  tabHub.classList.toggle('on', hub);
+  if (hub) loadHub();
+}
+tabChat.addEventListener('click', () => showView('chat'));
+tabHub.addEventListener('click', () => showView('hub'));
+
+async function apiToggle(id, enabled, fields){
+  const r = await fetch('/api/connectors/toggle', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: id, enabled: enabled, fields: fields || {}})});
+  const d = await r.json();
+  if (!r.ok){ toast(d.error || 'Could not change that connector.'); return; }
+  toast('Saved — the agent is restarting. Back in a few seconds…');
+  setTimeout(() => location.reload(), 5000);
+}
+
+function cardEl(item, isCustom){
+  const card = document.createElement('div'); card.className = 'card';
+  const st = item.tier === 'soon' ? '<span class="st">COMING NEXT</span>'
+    : '<span class="st' + (item.enabled ? ' on' : '') + '">' + (item.enabled ? 'CONNECTED' : 'NOT CONNECTED') + '</span>';
+  card.innerHTML = '<div class="tile">' + item.mono + '</div><h3>' + item.name + '</h3><p>' + (item.blurb || '') + '</p>' + st;
+  if (item.tier === 'soon'){
+    const n = document.createElement('p'); n.textContent = item.note || ''; n.style.minHeight = '0'; n.style.marginTop = '8px';
+    card.appendChild(n); return card;
+  }
+  const form = document.createElement('div'); form.className = 'kform';
+  if (!item.enabled && item.fields){
+    item.fields.forEach(f => {
+      const inp = document.createElement('input');
+      inp.type = 'password'; inp.placeholder = f.label; inp.dataset.env = f.env;
+      form.appendChild(inp);
+    });
+    card.appendChild(form);
+  }
+  const btn = document.createElement('button'); btn.className = 'cbtn' + (item.enabled ? ' off' : '');
+  btn.textContent = item.enabled ? 'DISCONNECT' : 'CONNECT';
+  btn.addEventListener('click', () => {
+    if (item.enabled){ apiToggle(item.id, false); return; }
+    if (item.fields && !form.classList.contains('open')){ form.classList.add('open'); btn.textContent = 'CONNECT NOW'; btn.scrollIntoView({block:'nearest'}); return; }
+    const fields = {};
+    form.querySelectorAll('input').forEach(i => fields[i.dataset.env] = i.value);
+    apiToggle(item.id, true, fields);
+  });
+  card.appendChild(btn);
+  if (isCustom){
+    const del = document.createElement('button'); del.className = 'cbtn off'; del.textContent = 'DELETE';
+    del.addEventListener('click', async () => {
+      await fetch('/api/connectors/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: item.id})});
+      toast('Deleted — the agent is restarting…'); setTimeout(() => location.reload(), 5000);
+    });
+    card.appendChild(del);
+  }
+  return card;
+}
+
+async function loadHub(){
+  grid.innerHTML = '';
+  try{
+    const r = await fetch('/api/connectors'); const d = await r.json();
+    d.templates.forEach(t => grid.appendChild(cardEl(t, false)));
+    d.custom.forEach(c => grid.appendChild(cardEl({id: c.id, name: c.name, mono: 'CU', blurb: 'Your custom connector', tier: 'custom', enabled: c.enabled}, true)));
+  }catch(e){
+    grid.innerHTML = '<p style="color:rgba(254,255,250,.6);font-weight:600">Could not load connectors — is the server running?</p>';
+  }
+}
+
+document.getElementById('cuAdd').addEventListener('click', async () => {
+  const body = {
+    name: document.getElementById('cuName').value,
+    type: document.getElementById('cuType').value,
+    command: document.getElementById('cuCommand').value,
+    args: document.getElementById('cuArgs').value,
+    url: document.getElementById('cuUrl').value,
+    env: document.getElementById('cuEnv').value
+  };
+  const r = await fetch('/api/connectors/custom', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok){ toast(d.error || 'Could not add that connector.'); return; }
+  toast('Added — the agent is restarting…'); setTimeout(() => location.reload(), 5000);
+});
 </script>
 </body>
 </html>
 """
+
+# ---------------------------------------------------------------- connector hub
+CONFIG_PATH = os.path.join(BASE_DIR, "config", "config.toml")
+CUSTOM_PATH = os.path.join(BASE_DIR, "connectors-custom.json")
+
+TEMPLATES = [
+    {"id": "fetch", "name": "Web Fetch", "mono": "FE", "tier": "oneclick",
+     "blurb": "Read any webpage as clean text", "command": "uvx",
+     "args": ["mcp-server-fetch"]},
+    {"id": "time", "name": "World Time", "mono": "TI", "tier": "oneclick",
+     "blurb": "Current time & timezone conversion anywhere", "command": "uvx",
+     "args": ["mcp-server-time"]},
+    {"id": "memory", "name": "Memory", "mono": "ME", "tier": "oneclick",
+     "blurb": "A long-term memory the agent can save & recall",
+     "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"],
+     "static_env": {"MEMORY_FILE_PATH": os.path.join(BASE_DIR, "agent-memory.json")}},
+    {"id": "filesystem", "name": "Files", "mono": "FI", "tier": "oneclick",
+     "blurb": "Read & write files inside this workspace", "command": "npx",
+     "args": ["-y", "@modelcontextprotocol/server-filesystem", BASE_DIR]},
+    {"id": "thinking", "name": "Deep Thinking", "mono": "TH", "tier": "oneclick",
+     "blurb": "Step-by-step reasoning for hard problems", "command": "npx",
+     "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"]},
+    {"id": "brave", "name": "Brave Search", "mono": "BR", "tier": "key",
+     "blurb": "Real web search results", "command": "npx",
+     "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+     "fields": [{"env": "BRAVE_API_KEY", "label": "Brave Search API key"}]},
+    {"id": "github", "name": "GitHub", "mono": "GH", "tier": "key",
+     "blurb": "Repos, issues & code in your GitHub account", "command": "npx",
+     "args": ["-y", "@modelcontextprotocol/server-github"],
+     "fields": [{"env": "GITHUB_PERSONAL_ACCESS_TOKEN", "label": "GitHub token"}]},
+    {"id": "notion", "name": "Notion", "mono": "NO", "tier": "key",
+     "blurb": "Search & edit your Notion pages", "command": "npx",
+     "args": ["-y", "@notionhq/notion-mcp-server"],
+     "fields": [{"env": "__NOTION_TOKEN__", "label": "Notion integration token"}]},
+    {"id": "slack", "name": "Slack", "mono": "SL", "tier": "key",
+     "blurb": "Read & post in your Slack workspace", "command": "npx",
+     "args": ["-y", "@modelcontextprotocol/server-slack"],
+     "fields": [{"env": "SLACK_BOT_TOKEN", "label": "Slack bot token"},
+                {"env": "SLACK_TEAM_ID", "label": "Slack team ID"}]},
+    {"id": "gmaps", "name": "Google Maps", "mono": "MP", "tier": "key",
+     "blurb": "Places, addresses & distances", "command": "npx",
+     "args": ["-y", "@modelcontextprotocol/server-google-maps"],
+     "fields": [{"env": "GOOGLE_MAPS_API_KEY", "label": "Google Maps API key"}]},
+    {"id": "gmail", "name": "Gmail", "mono": "GM", "tier": "soon",
+     "blurb": "Read & send email",
+     "note": "Needs a one-time Google sign-in setup — coming next"},
+    {"id": "gcal", "name": "Google Calendar", "mono": "GC", "tier": "soon",
+     "blurb": "See & create calendar events",
+     "note": "Needs a one-time Google sign-in setup — coming next"},
+    {"id": "gdrive", "name": "Google Drive", "mono": "GD", "tier": "soon",
+     "blurb": "Files & documents in your Drive",
+     "note": "Needs a one-time Google sign-in setup — coming next"},
+]
+TPL_BY_ID = {t["id"]: t for t in TEMPLATES}
+
+
+def _read_config_text():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _hub_enabled_ids():
+    return set(re.findall(r"# --- hub:([A-Za-z0-9_-]+) ---", _read_config_text()))
+
+
+def _toml_str(s):
+    return json.dumps(str(s))
+
+
+def _set_server(server_id, cfg):
+    text = _read_config_text()
+    text = re.sub(
+        r"# --- hub:" + re.escape(server_id) + r" ---\n.*?# --- /hub:"
+        + re.escape(server_id) + r" ---\n?",
+        "", text, flags=re.S)
+    if cfg is not None:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        lines = [f"# --- hub:{server_id} ---", f"[mcp.servers.{server_id}]",
+                 f'type = "{cfg["type"]}"']
+        if cfg.get("url"):
+            lines.append(f"url = {_toml_str(cfg['url'])}")
+        if cfg.get("command"):
+            lines.append(f"command = {_toml_str(cfg['command'])}")
+        if cfg.get("args"):
+            lines.append("args = [" + ", ".join(_toml_str(a) for a in cfg["args"]) + "]")
+        lines.append(f"# --- /hub:{server_id} ---")
+        text += "\n".join(lines) + "\n"
+    with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _build_cfg(tpl, fields):
+    env = dict(tpl.get("static_env") or {})
+    for f in tpl.get("fields", []):
+        v = (fields.get(f["env"]) or "").strip()
+        if not v:
+            return None
+        if f["env"] == "__NOTION_TOKEN__":
+            env["OPENAPI_MCP_HEADERS"] = json.dumps(
+                {"Authorization": "Bearer " + v, "Notion-Version": "2022-06-28"})
+        else:
+            env[f["env"]] = v
+    args = list(tpl.get("args") or [])
+    if env:
+        env_args = [f"{k}={v}" for k, v in env.items()]
+        return {"type": "stdio", "command": "env",
+                "args": env_args + [tpl["command"]] + args}
+    return {"type": "stdio", "command": tpl["command"], "args": args}
+
+
+def _load_customs():
+    try:
+        with open(CUSTOM_PATH, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _save_customs(data):
+    with open(CUSTOM_PATH, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1)
+
+
+def _schedule_restart():
+    def _go():
+        try:
+            os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+        except Exception:
+            os._exit(0)
+    threading.Timer(0.8, _go).start()
+
+
+def _connectors_payload():
+    enabled = _hub_enabled_ids()
+    templates = []
+    for t in TEMPLATES:
+        item = {k: t[k] for k in ("id", "name", "mono", "blurb", "tier")}
+        if t.get("note"):
+            item["note"] = t["note"]
+        if t.get("fields"):
+            item["fields"] = t["fields"]
+        item["enabled"] = t["id"] in enabled
+        templates.append(item)
+    customs = [{"id": cid, "name": d.get("name", cid), "enabled": cid in enabled}
+               for cid, d in _load_customs().items()]
+    return {"templates": templates, "custom": customs}
+
 
 # ---------------------------------------------------------------- http server
 class Handler(BaseHTTPRequestHandler):
@@ -453,6 +763,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, json.dumps({"error": "no icon"}))
         elif self.path == "/status":
             self._send(200, json.dumps({"ok": True, "agent_ready": agent_ready(), "busy": _run_lock.locked()}))
+        elif self.path == "/api/connectors":
+            self._send(200, json.dumps(_connectors_payload()))
         elif self.path == "/health":
             self._send(200, json.dumps({"ok": True}))
         else:
@@ -486,6 +798,75 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             self._send(200, json.dumps({"ok": True}))
+        elif self.path == "/api/connectors/toggle":
+            cid = (payload.get("id") or "").strip()
+            want = bool(payload.get("enabled"))
+            fields = payload.get("fields") or {}
+            cfg = None
+            if want:
+                if cid in TPL_BY_ID:
+                    cfg = _build_cfg(TPL_BY_ID[cid], fields)
+                    if cfg is None:
+                        self._send(400, json.dumps({"error": "Fill in every key field first."}))
+                        return
+                else:
+                    customs = _load_customs()
+                    if cid not in customs:
+                        self._send(404, json.dumps({"error": "Unknown connector."}))
+                        return
+                    cfg = customs[cid]["cfg"]
+            elif cid not in TPL_BY_ID and cid not in _load_customs():
+                self._send(404, json.dumps({"error": "Unknown connector."}))
+                return
+            _set_server(cid, cfg)
+            _schedule_restart()
+            self._send(200, json.dumps({"ok": True, "restarting": True}))
+        elif self.path == "/api/connectors/custom":
+            name = (payload.get("name") or "").strip()
+            ctype = (payload.get("type") or "stdio").strip()
+            if not name:
+                self._send(400, json.dumps({"error": "Give the connector a name."}))
+                return
+            env = {}
+            for line in (payload.get("env") or "").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    if k.strip():
+                        env[k.strip()] = v.strip()
+            if ctype == "sse":
+                url = (payload.get("url") or "").strip()
+                if not url:
+                    self._send(400, json.dumps({"error": "An SSE connector needs its URL."}))
+                    return
+                cfg = {"type": "sse", "url": url}
+            else:
+                command = (payload.get("command") or "").strip()
+                args = (payload.get("args") or "").split()
+                if not command:
+                    self._send(400, json.dumps({"error": "A connector needs a command (e.g. uvx or npx)."}))
+                    return
+                if env:
+                    cfg = {"type": "stdio", "command": "env",
+                           "args": [f"{k}={v}" for k, v in env.items()] + [command] + args}
+                else:
+                    cfg = {"type": "stdio", "command": command, "args": args}
+            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "connector"
+            cid = "custom-" + slug
+            customs = _load_customs()
+            customs[cid] = {"name": name, "cfg": cfg}
+            _save_customs(customs)
+            _set_server(cid, cfg)
+            _schedule_restart()
+            self._send(200, json.dumps({"ok": True, "restarting": True, "id": cid}))
+        elif self.path == "/api/connectors/delete":
+            cid = (payload.get("id") or "").strip()
+            customs = _load_customs()
+            if cid in customs:
+                del customs[cid]
+                _save_customs(customs)
+            _set_server(cid, None)
+            _schedule_restart()
+            self._send(200, json.dumps({"ok": True, "restarting": True}))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 

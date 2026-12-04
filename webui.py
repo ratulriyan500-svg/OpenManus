@@ -482,6 +482,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="tabs">
     <button class="tabbtn on" id="tabChat">CHAT</button>
     <button class="tabbtn" id="tabHub">CONNECTORS</button>
+    <button class="tabbtn" id="tabModel">MODEL</button>
   </div>
 
   <main id="chat">
@@ -517,6 +518,22 @@ PAGE = r"""<!DOCTYPE html>
     </div>
   </section>
 
+  <section id="model" hidden>
+    <div class="hubhead">
+      <h2>AI <em>Model</em></h2>
+      <p>Pick the brain yourself — no need to ask anyone. Every model has its own free quota, so when one runs out, switch to another and keep working. The agent restarts itself after a switch, back in a few seconds.</p>
+    </div>
+    <div class="grid" id="mgrid"></div>
+    <div class="custombox">
+      <h3>+ Use a custom model</h3>
+      <p>Any other Gemini model name works too — type it exactly as Google names it.</p>
+      <div class="cform">
+        <input id="cmName" placeholder="Model name — e.g. gemini-3.5-flash">
+        <button class="cbtn" id="cmUse">USE THIS MODEL</button>
+      </div>
+    </div>
+  </section>
+
   <div class="composer">
     <div class="box">
       <button id="mic" aria-label="Voice input">
@@ -527,7 +544,7 @@ PAGE = r"""<!DOCTYPE html>
         <svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V5M5.5 11.5L12 5l6.5 6.5"/></svg>
       </button>
     </div>
-    <div class="hint">GEMINI 3.5 FLASH-LITE · FREE TIER · KEEP THIS TAB PRIVATE</div>
+    <div class="hint" id="modelHint">FREE TIER · KEEP THIS TAB PRIVATE</div>
   </div>
 </div>
 
@@ -711,17 +728,67 @@ const tabHub = document.getElementById('tabHub');
 const grid = document.getElementById('grid');
 const toastEl = document.createElement('div'); toastEl.className = 'toast'; document.body.appendChild(toastEl);
 function toast(msg){ toastEl.textContent = msg; toastEl.classList.add('show'); setTimeout(() => toastEl.classList.remove('show'), 3400); }
+const modelEl = document.getElementById('model');
+const tabModel = document.getElementById('tabModel');
 function showView(v){
-  const hub = v === 'hub';
+  const hub = v === 'hub', model = v === 'model';
   hubEl.hidden = !hub;
-  chat.style.display = hub ? 'none' : '';
-  composerEl.style.display = hub ? 'none' : '';
-  tabChat.classList.toggle('on', !hub);
+  modelEl.hidden = !model;
+  chat.style.display = (hub || model) ? 'none' : '';
+  composerEl.style.display = (hub || model) ? 'none' : '';
+  tabChat.classList.toggle('on', !hub && !model);
   tabHub.classList.toggle('on', hub);
+  tabModel.classList.toggle('on', model);
   if (hub) loadHub();
+  if (model) loadModels();
 }
 tabChat.addEventListener('click', () => showView('chat'));
 tabHub.addEventListener('click', () => showView('hub'));
+tabModel.addEventListener('click', () => showView('model'));
+
+async function selectModel(id){
+  const r = await fetch('/api/models/select', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: id})});
+  const d = await r.json();
+  if (!r.ok){ toast(d.error || 'Could not switch the model.'); return; }
+  toast('Model switched — the agent is restarting. Back in a few seconds…');
+  setTimeout(() => location.reload(), 5000);
+}
+
+function modelCard(m, active){
+  const card = document.createElement('div'); card.className = 'card';
+  card.innerHTML = '<div class="tile">AI</div><h3>' + m.name + '</h3><p>' + (m.blurb || '') + '</p>' +
+    '<span class="st' + (active ? ' on' : '') + '">' + (active ? 'ACTIVE NOW' : 'READY') + '</span>';
+  if (!active){
+    const btn = document.createElement('button'); btn.className = 'cbtn'; btn.textContent = 'USE THIS MODEL';
+    btn.addEventListener('click', () => selectModel(m.id));
+    card.appendChild(btn);
+  }
+  return card;
+}
+
+async function loadModels(){
+  const g = document.getElementById('mgrid'); g.innerHTML = '';
+  try{
+    const r = await fetch('/api/models'); const d = await r.json();
+    document.getElementById('modelHint').textContent = (d.current || '').toUpperCase() + ' · FREE TIER · KEEP THIS TAB PRIVATE';
+    d.models.forEach(m => g.appendChild(modelCard(m, m.id === d.current)));
+    if (d.current && !d.models.some(m => m.id === d.current)){
+      g.appendChild(modelCard({id: d.current, name: d.current, blurb: 'Your custom model'}, true));
+    }
+  }catch(e){
+    g.innerHTML = '<p style="color:rgba(254,255,250,.6);font-weight:600">Could not load models — is the server running?</p>';
+  }
+}
+
+document.getElementById('cmUse').addEventListener('click', () => {
+  const id = document.getElementById('cmName').value.trim();
+  if (!id){ toast('Type a model name first.'); return; }
+  selectModel(id);
+});
+
+fetch('/api/models').then(r => r.json()).then(d => {
+  if (d.current) document.getElementById('modelHint').textContent = d.current.toUpperCase() + ' · FREE TIER · KEEP THIS TAB PRIVATE';
+}).catch(() => {});
 
 async function apiToggle(id, enabled, fields){
   const r = await fetch('/api/connectors/toggle', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: id, enabled: enabled, fields: fields || {}})});
@@ -951,6 +1018,43 @@ def _connectors_payload():
     return {"templates": templates, "custom": customs}
 
 
+# ---------------------------------------------------------------- model picker
+# Ordered the owner's way: good + free + less busy first. Only models
+# verified working with his Gemini key are listed; anything else can be
+# typed into the custom box on the MODEL tab.
+MODELS = [
+    {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite",
+     "blurb": "Fastest replies · its own free quota · best for everyday work"},
+    {"id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash",
+     "blurb": "Best balance of quality and speed · the owner's pick"},
+    {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash",
+     "blurb": "Strong backup · slower — use it when the others are busy or out of quota"},
+]
+
+
+def _current_model():
+    m = re.search(r'(?m)^model\s*=\s*"([^"]+)"', _read_config_text())
+    return m.group(1) if m else ""
+
+
+def _set_model(mid):
+    # strict charset: this string lands inside config.toml
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,79}", mid or ""):
+        return False
+    text = _read_config_text()
+    # [llm] and [llm.vision] both carry a model line — keep them the same
+    new, n = re.subn(r'(?m)^model\s*=\s*"[^"]*"', 'model = "' + mid + '"', text)
+    if not n:
+        return False
+    with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    return True
+
+
+def _models_payload():
+    return {"current": _current_model(), "models": MODELS}
+
+
 # ---------------------------------------------------------------- http server
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -987,6 +1091,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"ok": True, "agent_ready": agent_ready(), "busy": _run_lock.locked()}))
         elif self.path == "/api/connectors":
             self._send(200, json.dumps(_connectors_payload()))
+        elif self.path == "/api/models":
+            self._send(200, json.dumps(_models_payload()))
         elif self.path == "/health":
             self._send(200, json.dumps({"ok": True}))
         else:
@@ -1089,6 +1195,13 @@ class Handler(BaseHTTPRequestHandler):
             _set_server(cid, None)
             _schedule_restart()
             self._send(200, json.dumps({"ok": True, "restarting": True}))
+        elif self.path == "/api/models/select":
+            mid = (payload.get("id") or "").strip()
+            if not _set_model(mid):
+                self._send(400, json.dumps({"error": "That model name does not look valid."}))
+                return
+            _schedule_restart()
+            self._send(200, json.dumps({"ok": True, "restarting": True, "model": mid}))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 

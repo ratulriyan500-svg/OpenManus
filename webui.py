@@ -36,6 +36,11 @@ IDENTITY_PROMPT = (
     "say what you can do: browse the web like a human, write and run code, "
     "work with files, research topics, and use any connected tools. Keep "
     "introductions short and friendly.\n\n"
+    "Language rule — always reply in the same language the user writes in: "
+    "if the user writes in Bengali script, reply in Bengali. If the user "
+    "writes Banglish (Bengali written with English/Latin letters), reply in "
+    "Bengali using Bengali script. If the user writes in English, reply in "
+    "English.\n\n"
 )
 
 
@@ -313,6 +318,26 @@ PAGE = r"""<!DOCTYPE html>
   #send:disabled{opacity:.45;box-shadow:none}
   .hint{text-align:center;margin-top:9px;font-size:10.5px;font-weight:600;letter-spacing:.18em;color:rgba(254,255,250,.4)}
   /* tabs + connector hub */
+  /* mic + chat history */
+  #mic{flex:0 0 auto;width:46px;height:46px;border-radius:50%;border:1px solid rgba(254,255,250,.25);
+    background:rgba(254,255,250,.06);color:var(--white);display:flex;align-items:center;justify-content:center;cursor:pointer}
+  #mic svg{width:21px;height:21px;stroke:currentColor}
+  #mic.live{background:#FF5470;border-color:#FF5470;color:#fff;animation:pulse 1.1s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,84,112,.5)}100%{box-shadow:0 0 0 13px rgba(255,84,112,0)}}
+  #histPanel{margin:0 18px 10px;background:rgba(9,39,66,.94);border:1px solid rgba(254,255,250,.16);
+    border-radius:16px;padding:12px;max-height:46vh;overflow-y:auto}
+  #histPanel[hidden]{display:none}
+  .histhead{display:flex;justify-content:space-between;align-items:center;font:800 12px 'Space Grotesk',sans-serif;
+    letter-spacing:.16em;color:var(--pear);margin-bottom:8px}
+  .hbtn{background:rgba(210,255,58,.14);color:var(--pear);border:1px solid rgba(210,255,58,.4);border-radius:999px;
+    padding:5px 10px;font:700 10.5px 'Space Grotesk',sans-serif;letter-spacing:.08em;cursor:pointer;margin-left:6px}
+  .histrow{display:flex;align-items:center;gap:8px;padding:9px 8px;border-radius:12px;cursor:pointer}
+  .histrow.cur{background:rgba(210,255,58,.1)}
+  .histmain{flex:1;min-width:0}
+  .histmain b{display:block;color:var(--white);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .histmain small{color:rgba(254,255,250,.45);font-size:11px;font-weight:600}
+  .histdel{background:none;border:none;color:rgba(254,255,250,.45);font-size:14px;cursor:pointer;padding:4px 6px}
+  .histempty{color:rgba(254,255,250,.5);font-weight:600;font-size:13px;margin:6px 2px}
   .tabs{display:flex;gap:8px;padding:2px 18px 10px}
   .tabbtn{flex:1;padding:9px 0;border-radius:999px;border:1px solid rgba(254,255,250,.18);
     background:rgba(254,255,250,.05);color:rgba(254,255,250,.65);font:700 12px 'Space Grotesk',sans-serif;
@@ -360,10 +385,21 @@ PAGE = r"""<!DOCTYPE html>
     <div class="brand">OPENMANUS<small>AI AGENT · CODESPACES</small></div>
     <div class="spacer"></div>
     <div class="pill"><span class="dot" id="dot"></span><span id="status">STARTING</span></div>
+    <button class="iconbtn" id="histbtn" title="Chat history" aria-label="Chat history">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    </button>
     <button class="iconbtn" id="newchat" title="New chat" aria-label="New chat">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
   </header>
+
+  <div id="histPanel" hidden>
+    <div class="histhead"><span>CHATS</span><span>
+      <button class="hbtn" id="histNew">+ NEW CHAT</button>
+      <button class="hbtn" id="histClose">CLOSE</button></span>
+    </div>
+    <div id="histList"></div>
+  </div>
 
   <div class="tabs">
     <button class="tabbtn on" id="tabChat">CHAT</button>
@@ -405,6 +441,9 @@ PAGE = r"""<!DOCTYPE html>
 
   <div class="composer">
     <div class="box">
+      <button id="mic" aria-label="Voice input">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
       <textarea id="input" rows="1" placeholder="Give OpenManus a task..."></textarea>
       <button id="send" aria-label="Send">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V5M5.5 11.5L12 5l6.5 6.5"/></svg>
@@ -434,16 +473,44 @@ function addMsg(text, who, meta){
   chat.appendChild(d); scrollDown();
   return d;
 }
+let chats = [];
+let curId = null;
+function persist(){ try{ localStorage.setItem('om_chats', JSON.stringify(chats.slice(0, 30))); localStorage.setItem('om_cur', curId || ''); }catch(e){} }
+function curChat(){ return chats.find(c => c.id === curId); }
+function collectMsgs(){ return [...chat.querySelectorAll('.msg')].map(m => ({t: m.childNodes[0].textContent, w: m.classList.contains('user') ? 'user' : 'agent'})); }
 function save(){
-  const items = [...chat.querySelectorAll('.msg')].map(m => ({t: m.childNodes[0].textContent, w: m.classList.contains('user') ? 'user' : 'agent'}));
-  try{ localStorage.setItem('om_chat', JSON.stringify(items.slice(-60))); }catch(e){}
+  const c = curChat(); if (!c) return;
+  c.messages = collectMsgs().slice(-80);
+  c.updated = Date.now();
+  if (!c.title){ const first = c.messages.find(m => m.w === 'user'); if (first) c.title = first.t.slice(0, 42); }
+  persist();
+}
+function startChat(){
+  curId = 'c' + Date.now();
+  chats.unshift({id: curId, title: '', updated: Date.now(), messages: []});
+  chat.querySelectorAll('.msg').forEach(m => m.remove());
+  if (hero) hero.style.display = '';
+  persist();
+}
+function openChat(id){
+  const c = chats.find(x => x.id === id); if (!c) return;
+  curId = id;
+  chat.querySelectorAll('.msg').forEach(m => m.remove());
+  if (hero) hero.style.display = c.messages.length ? 'none' : '';
+  c.messages.forEach(it => addMsg(it.t, it.w));
+  persist();
 }
 function load(){
-  try{
-    const items = JSON.parse(localStorage.getItem('om_chat') || '[]');
-    items.forEach(it => addMsg(it.t, it.w));
-    if (items.length) setStatus('ready','READY');
-  }catch(e){}
+  try{ chats = JSON.parse(localStorage.getItem('om_chats') || '[]'); }catch(e){ chats = []; }
+  if (!chats.length){
+    try{ const old = JSON.parse(localStorage.getItem('om_chat') || '[]');
+      if (old.length) chats = [{id: 'c' + Date.now(), title: '', updated: Date.now(), messages: old}]; }catch(e){}
+  }
+  const saved = localStorage.getItem('om_cur');
+  if (chats.length && chats.some(c => c.id === saved)) openChat(saved);
+  else if (chats.length) openChat(chats[0].id);
+  else startChat();
+  if (curChat() && curChat().messages.length) setStatus('ready', 'READY');
 }
 async function pollStatus(){
   try{
@@ -458,11 +525,74 @@ function autoGrow(){ input.style.height = 'auto'; input.style.height = Math.min(
 input.addEventListener('input', autoGrow);
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
 sendBtn.addEventListener('click', send);
-document.getElementById('newchat').addEventListener('click', async () => {
+const histPanel = document.getElementById('histPanel');
+const histList = document.getElementById('histList');
+function hideHist(){ histPanel.hidden = true; }
+function renderHist(){
+  histList.innerHTML = '';
+  if (!chats.length){ histList.innerHTML = '<p class="histempty">No chats yet.</p>'; return; }
+  chats.forEach(c => {
+    const row = document.createElement('div'); row.className = 'histrow' + (c.id === curId ? ' cur' : '');
+    const main = document.createElement('div'); main.className = 'histmain';
+    const b = document.createElement('b'); b.textContent = c.title || 'New chat';
+    const sm = document.createElement('small');
+    sm.textContent = new Date(c.updated).toLocaleString([], {day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'});
+    main.appendChild(b); main.appendChild(sm);
+    main.addEventListener('click', async () => {
+      if (c.id !== curId){ save(); try{ await fetch('/reset', {method: 'POST'}); }catch(e){} openChat(c.id); }
+      hideHist();
+    });
+    const del = document.createElement('button'); del.className = 'histdel'; del.textContent = '✕';
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      chats = chats.filter(x => x.id !== c.id);
+      if (c.id === curId){
+        try{ await fetch('/reset', {method: 'POST'}); }catch(e){}
+        if (chats.length) openChat(chats[0].id); else startChat();
+      }
+      persist(); renderHist();
+    });
+    row.appendChild(main); row.appendChild(del);
+    histList.appendChild(row);
+  });
+}
+async function freshChat(){
   if (busy) return;
-  try{ await fetch('/reset', {method:'POST'}); }catch(e){}
-  localStorage.removeItem('om_chat'); location.reload();
-});
+  save();
+  try{ await fetch('/reset', {method: 'POST'}); }catch(e){}
+  startChat(); hideHist(); input.focus();
+}
+document.getElementById('newchat').addEventListener('click', freshChat);
+document.getElementById('histNew').addEventListener('click', freshChat);
+document.getElementById('histbtn').addEventListener('click', () => { save(); renderHist(); histPanel.hidden = false; });
+document.getElementById('histClose').addEventListener('click', hideHist);
+
+// ---- voice input (device speech recognition; keyboard mic always works too) ----
+const micBtn = document.getElementById('mic');
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false;
+if (!SR){ micBtn.style.display = 'none'; }
+else {
+  rec = new SR();
+  rec.lang = 'bn-BD';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.onresult = (e) => {
+    let txt = '';
+    for (const r of e.results) txt += r[0].transcript;
+    input.value = txt; autoGrow();
+  };
+  rec.onend = () => { listening = false; micBtn.classList.remove('live'); };
+  rec.onerror = (e) => {
+    listening = false; micBtn.classList.remove('live');
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'not-supported')
+      setStatus('', 'VOICE BLOCKED HERE — USE KEYBOARD MIC');
+  };
+  micBtn.addEventListener('click', () => {
+    if (listening){ try{ rec.stop(); }catch(e){} return; }
+    try{ rec.start(); listening = true; micBtn.classList.add('live'); setStatus('busy', 'LISTENING'); }catch(e){}
+  });
+}
 
 async function send(){
   const text = input.value.trim();

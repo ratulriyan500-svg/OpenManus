@@ -36,6 +36,27 @@ async def _ensure_agent():
     return _agent
 
 
+def _final_answer(agent, fallback: str) -> str:
+    """Prefer the agent's own closing summary (the terminate call's message)
+    over the raw step trace that agent.run() returns."""
+    try:
+        messages = agent.memory.messages
+    except Exception:
+        return fallback
+    for msg in reversed(messages):
+        for call in getattr(msg, "tool_calls", None) or []:
+            fn = getattr(call, "function", None)
+            if fn is not None and getattr(fn, "name", "") == "terminate":
+                try:
+                    args = json.loads(fn.arguments or "{}")
+                except Exception:
+                    args = {}
+                text = (args.get("message") or "").strip()
+                if text:
+                    return text
+    return fallback
+
+
 async def _run_task(message: str) -> str:
     async with _agent_lock:
         agent = await _ensure_agent()
@@ -43,7 +64,9 @@ async def _run_task(message: str) -> str:
     if result is None:
         return "Task finished. (The agent ended without a written summary.)"
     text = str(result).strip()
-    return text or "Task finished. (The agent ended without a written summary.)"
+    if not text:
+        return "Task finished. (The agent ended without a written summary.)"
+    return _final_answer(agent, text)
 
 
 async def _reset_agent():

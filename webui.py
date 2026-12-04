@@ -238,7 +238,10 @@ async def _run_task(message: str) -> str:
             "3) My timezone is Asia/Dhaka (UTC+6) — use it for dates and "
             "times. "
             "4) End with a short, clean summary in plain language — that "
-            "summary is what I will see.)"
+            "summary is what I will see. "
+            "5) Be fast: if my message is a simple question, answer it "
+            "directly in one step without calling tools; always use the "
+            "fewest steps possible — do not make me wait.)"
         )
         result = await agent.run(wrapped)
         try:

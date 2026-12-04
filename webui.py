@@ -153,6 +153,73 @@ def _final_answer(agent, fallback: str, start: int = 0) -> str:
     return cleaned or fallback
 
 
+_BANGLISH_WORDS = {
+    "tumi", "tui", "ami", "amra", "ajke", "ajker", "kalke", "ekhon",
+    "bolo", "bolte", "paro", "koro", "korbo", "korte", "hobe", "hoise",
+    "keno", "kivabe", "kothay", "kemon", "ache", "nai", "ekta", "amar",
+    "tomar", "amake", "tomake", "chai", "dao", "kharap", "valo", "bhalo",
+    "kisu", "kisu", "kaj", "korta", "lagbe", "mane", "jano", "bolo",
+}
+
+
+def _wants_bengali(message: str) -> bool:
+    if any("\u0980" <= ch <= "\u09ff" for ch in message or ""):
+        return True
+    import re
+
+    words = set(re.findall(r"[a-z]+", (message or "").lower()))
+    return bool(words & _BANGLISH_WORDS)
+
+
+def _has_bengali(text: str) -> bool:
+    return any("\u0980" <= ch <= "\u09ff" for ch in text or "")
+
+
+def _looks_raw(text: str) -> bool:
+    return any(
+        marker in (text or "")
+        for marker in (
+            "Observed output of cmd",
+            "interaction has been completed",
+            "Step 1:",
+            "Step 2:",
+            "Step 3:",
+        )
+    )
+
+
+async def _polish(agent, question: str, raw: str) -> str:
+    """Final safety net: if the extracted answer is a raw tool trace or is
+    in the wrong language, rewrite it once with the agent's own LLM.
+    Any failure returns the original text — this can only help."""
+    bengali = _wants_bengali(question)
+    if not _looks_raw(raw) and not (bengali and not _has_bengali(raw)):
+        return raw
+    lang = (
+        "Bengali (Bangla script)"
+        if bengali
+        else "the same language as the user's message"
+    )
+    prompt = (
+        f"The user asked: {question}\n\n"
+        f"An agent did the task and produced this raw result:\n{raw[:2000]}\n\n"
+        f"Write the final answer for the user in {lang}. Keep it short, "
+        "natural and in plain language. Use only facts from the raw result. "
+        "Output ONLY the final answer text — no steps, no tool talk."
+    )
+    try:
+        out = await agent.llm.ask(
+            [{"role": "user", "content": prompt}], stream=False
+        )
+        out = (out or "").strip()
+        if out:
+            print("[webui] polish applied", flush=True)
+            return out
+    except Exception as exc:
+        print(f"[webui] polish failed: {exc!r}", flush=True)
+    return raw
+
+
 async def _run_task(message: str) -> str:
     async with _agent_lock:
         agent = await _ensure_agent()
@@ -188,7 +255,8 @@ async def _run_task(message: str) -> str:
     text = str(result).strip()
     if not text:
         return "Task finished. (The agent ended without a written summary.)"
-    return _final_answer(agent, text, start)
+    answer = _final_answer(agent, text, start)
+    return await _polish(agent, message, answer)
 
 
 async def _reset_agent():

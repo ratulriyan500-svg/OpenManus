@@ -220,6 +220,80 @@ async def _polish(agent, question: str, raw: str) -> str:
     return raw
 
 
+# ---------------------------------------------------------------- voice input
+def _transcribe_gemini(audio: bytes, mime: str) -> str:
+    """Transcribe with his Gemini key via the native API (vision slot)."""
+    import base64
+    import urllib.request
+
+    text = _read_config_text()
+    key = _get_in_section(text, "llm.vision", "api_key")
+    model = _get_in_section(text, "llm.vision", "model") or VISION_MODEL
+    if not key:
+        return ""
+    body = json.dumps({"contents": [{"parts": [
+        {"text": "Transcribe this speech exactly as spoken. The speaker may "
+                 "speak Bengali, Banglish or English. Output ONLY the "
+                 "transcription text, nothing else."},
+        {"inlineData": {"mimeType": mime,
+                        "data": base64.b64encode(audio).decode()}},
+    ]}]}).encode()
+    req = urllib.request.Request(
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + model + ":generateContent",
+        data=body,
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read().decode())
+    parts = data["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts).strip()
+
+
+def _transcribe_groq(audio: bytes, mime: str) -> str:
+    """Transcribe with Groq Whisper when a Groq key is saved (fast + free)."""
+    import urllib.request
+    import uuid
+
+    key = _get_key("groq")
+    if not key:
+        return ""
+    boundary = "----om" + uuid.uuid4().hex
+    ext = "webm" if "webm" in mime else ("ogg" if "ogg" in mime else "m4a")
+    body = b""
+    for field, value in (("model", "whisper-large-v3-turbo"),
+                         ("response_format", "json")):
+        body += ("--" + boundary + "\r\n").encode()
+        body += ('Content-Disposition: form-data; name="' + field
+                 + '"\r\n\r\n' + value + "\r\n").encode()
+    body += ("--" + boundary + "\r\n").encode()
+    body += ('Content-Disposition: form-data; name="file"; filename="voice.'
+             + ext + '"\r\nContent-Type: ' + mime + "\r\n\r\n").encode()
+    body += audio + b"\r\n"
+    body += ("--" + boundary + "--\r\n").encode()
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        data=body,
+        headers={"Authorization": "Bearer " + key,
+                 "Content-Type": "multipart/form-data; boundary=" + boundary})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return (json.loads(resp.read().decode()).get("text") or "").strip()
+
+
+def _transcribe(audio: bytes, mime: str) -> str:
+    mime = (mime or "audio/webm").split(";")[0].strip()
+    if len(audio) < 800:  # too short to be speech
+        return ""
+    for fn in (_transcribe_groq, _transcribe_gemini):
+        try:
+            out = fn(audio, mime)
+            if out:
+                return out
+        except Exception as exc:
+            print(f"[webui] transcribe via {fn.__name__} failed: {exc!r}",
+                  flush=True)
+    return ""
+
+
 async def _run_task(message: str) -> str:
     async with _agent_lock:
         agent = await _ensure_agent()
@@ -668,12 +742,18 @@ document.getElementById('histNew').addEventListener('click', freshChat);
 document.getElementById('histbtn').addEventListener('click', () => { save(); renderHist(); histPanel.hidden = false; });
 document.getElementById('histClose').addEventListener('click', hideHist);
 
-// ---- voice input (device speech recognition; keyboard mic always works too) ----
+// ---- voice input: live speech recognition where it works (Chrome);
+// otherwise record the audio and let the server transcribe it (app-safe)
 const micBtn = document.getElementById('mic');
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false;
-if (!SR){ micBtn.style.display = 'none'; }
-else {
+let rec = null, listening = false, useRecorder = !SR;
+let mediaRec = null, chunks = [], micStream = null;
+
+function micOff(){ listening = false; micBtn.classList.remove('live'); }
+function micOn(){ listening = true; micBtn.classList.add('live'); setStatus('busy', 'LISTENING — TAP MIC TO STOP'); }
+function stopStream(){ if (micStream){ micStream.getTracks().forEach(t => t.stop()); micStream = null; } }
+
+if (SR){
   rec = new SR();
   rec.lang = 'bn-BD';
   rec.interimResults = true;
@@ -683,17 +763,53 @@ else {
     for (const r of e.results) txt += r[0].transcript;
     input.value = txt; autoGrow();
   };
-  rec.onend = () => { listening = false; micBtn.classList.remove('live'); };
+  rec.onend = () => micOff();
   rec.onerror = (e) => {
-    listening = false; micBtn.classList.remove('live');
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'not-supported')
-      setStatus('', 'VOICE BLOCKED HERE — USE KEYBOARD MIC');
+    micOff();
+    if (e.error !== 'aborted' && e.error !== 'no-speech'){
+      useRecorder = true;  // live recognition is blocked here — record instead
+      startRecording();
+    }
   };
-  micBtn.addEventListener('click', () => {
-    if (listening){ try{ rec.stop(); }catch(e){} return; }
-    try{ rec.start(); listening = true; micBtn.classList.add('live'); setStatus('busy', 'LISTENING'); }catch(e){}
-  });
 }
+
+async function startRecording(){
+  try{
+    micStream = await navigator.mediaDevices.getUserMedia({audio: true});
+  }catch(e){
+    setStatus('', 'MIC PERMISSION NEEDED — ALLOW IT AND TRY AGAIN');
+    return;
+  }
+  chunks = [];
+  try{ mediaRec = new MediaRecorder(micStream); }
+  catch(e){ stopStream(); setStatus('', 'VOICE NOT SUPPORTED HERE — USE KEYBOARD MIC'); return; }
+  mediaRec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  mediaRec.onstop = async () => {
+    stopStream(); micOff();
+    const blob = new Blob(chunks, {type: mediaRec.mimeType || 'audio/webm'});
+    if (blob.size < 800){ setStatus('ready', 'READY'); return; }
+    setStatus('busy', 'WRITING WHAT YOU SAID…');
+    try{
+      const r = await fetch('/transcribe', {method: 'POST', headers: {'Content-Type': blob.type}, body: blob});
+      const d = await r.json();
+      if (d.text){
+        input.value = (input.value ? input.value.replace(/\s+$/, '') + ' ' : '') + d.text;
+        autoGrow(); setStatus('ready', 'READY');
+      } else setStatus('', 'COULD NOT HEAR THAT — TRY AGAIN OR USE KEYBOARD MIC');
+    }catch(e){ setStatus('', 'VOICE FAILED — USE KEYBOARD MIC'); }
+  };
+  mediaRec.start(); micOn();
+}
+
+micBtn.addEventListener('click', () => {
+  if (listening){
+    if (mediaRec && mediaRec.state === 'recording'){ try{ mediaRec.stop(); }catch(e){} }
+    else if (rec){ try{ rec.stop(); }catch(e){} }
+    micOff(); return;
+  }
+  if (useRecorder){ startRecording(); return; }
+  try{ rec.start(); micOn(); }catch(e){ useRecorder = true; startRecording(); }
+});
 
 async function send(){
   const text = input.value.trim();
@@ -1240,6 +1356,13 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             payload = {}
+        if self.path == "/transcribe":
+            ctype = (self.headers.get("Content-Type") or "audio/webm")
+            if not ctype.startswith("audio/") or not (800 <= length <= 12 * 1024 * 1024):
+                self._send(400, json.dumps({"error": "Bad audio."}))
+                return
+            self._send(200, json.dumps({"text": _transcribe(raw, ctype)}))
+            return
         if self.path == "/chat":
             message = (payload.get("message") or "").strip()
             if not message:

@@ -47,4 +47,6 @@ uvx browser-use --version || true
 echo ""
 echo "Done! Next steps:"
 echo "  1. Make sure your Gemini key is pasted in config/config.toml"
-echo "  2. Run:  python main.py"
+echo "  2. Terminal use:  python main.py"
+echo "  3. Chat page (no terminal):  python webui.py  -> open the port 7860 link"
+echo "     (the chat page also auto-starts whenever this Codespace starts)"

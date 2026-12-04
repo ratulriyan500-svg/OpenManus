@@ -29,12 +29,26 @@ _agent_lock = asyncio.Lock()
 _run_lock = threading.Lock()
 
 
+IDENTITY_PROMPT = (
+    "Your name is OpenManus. You are OpenManus, a personal AI agent running "
+    "in the user's own GitHub Codespace. Whenever you introduce yourself or "
+    "are asked who you are, say your name (OpenManus) first, then briefly "
+    "say what you can do: browse the web like a human, write and run code, "
+    "work with files, research topics, and use any connected tools. Keep "
+    "introductions short and friendly.\n\n"
+)
+
+
 async def _ensure_agent():
     global _agent
     if _agent is None:
         from app.agent.manus import Manus
 
         _agent = await Manus.create()
+        try:
+            _agent.system_prompt = IDENTITY_PROMPT + (_agent.system_prompt or "")
+        except Exception:
+            pass
     return _agent
 
 
